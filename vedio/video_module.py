@@ -39,12 +39,24 @@ class VideoFileSource:
         return int(self.cap.get(cv2.CAP_PROP_POS_FRAMES))
 
     def read(self) -> Tuple[bool, Optional[np.ndarray]]:
-        """TODO 10：读取下一帧，正确处理视频结尾和解码失败。"""
-        return False, None
+        """读取下一帧。
+
+        文件末尾和单帧解码失败都返回 ``(False, None)``，由上层决定是重播还是
+        提示错误；本方法不在这里自动回顾开头，否则 worker 永远收不到结束信号。
+        """
+        ok, frame = self.cap.read()
+        if not ok or frame is None:
+            return False, None
+        return True, frame
 
     def seek_frame(self, frame_index: int) -> bool:
-        """TODO 11：校验范围并跳转到指定帧。"""
-        return False
+        """跳转到指定帧，越界或设置失败返回 False。"""
+        frame_index = int(frame_index)
+        if frame_index < 0:
+            return False
+        if self.frame_count > 0 and frame_index >= self.frame_count:
+            return False
+        return bool(self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index))
 
     def restart(self) -> bool:
         """从第 0 帧重新播放。"""

@@ -78,9 +78,27 @@ class YoloDetector(Detector):
             raise ValueError("权重中存在未配置类别：{}".format(", ".join(unknown)))
 
     def detect(self, frame: np.ndarray) -> List[Detection]:
-        """TODO 3：调用 ``model.predict`` 并转换 boxes、类别和置信度。
+        """调用 YOLO 并把原始输出转换为四类垃圾，按置信度降序返回。"""
+        results = self.model.predict(
+            source=frame, conf=self.confidence, device=self.device, verbose=False
+        )
 
-        返回结果应按置信度从高到低排列。可使用测试中的 FakeYolo 学习接口，
-        无需为了完成本方法反复加载真实权重。
-        """
-        return []
+        detections = []  # type: List[Detection]
+        for result in results:
+            for box in result.boxes:
+                class_name = result.names[int(box.cls.item())]
+                waste_type = self.DEFAULT_CLASS_MAP.get(class_name)
+                if waste_type is None:  # 映射表里没有的类别直接跳过
+                    continue
+                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
+                detections.append(
+                    Detection(
+                        waste_type=waste_type,
+                        class_name=class_name,
+                        confidence=float(box.conf.item()),
+                        box=(int(x1), int(y1), int(x2), int(y2)),
+                    )
+                )
+
+        detections.sort(key=lambda item: item.confidence, reverse=True)
+        return detections
