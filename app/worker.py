@@ -40,6 +40,7 @@ class SortingWorker(QtCore.QThread):
     log_message = QtCore.pyqtSignal(str)
     connection_changed = QtCore.pyqtSignal(bool)
     fps_changed = QtCore.pyqtSignal(float)
+    progress_changed = QtCore.pyqtSignal(int, int)
 
     def __init__(
         self,
@@ -70,6 +71,7 @@ class SortingWorker(QtCore.QThread):
         self._reset_requested = False
         self._restart_requested = False
         self._source_change = None
+        self._seek_request = None  # type: Optional[int]
         self._controller = None  # type: Optional[SortingController]
         self._source = None  # type: Optional[FrameSource]
         self._detector = None  # type: Optional[YoloDetector]
@@ -109,6 +111,11 @@ class SortingWorker(QtCore.QThread):
         with self._settings_lock:
             self._source_change = (kind, value)
 
+    def request_seek(self, frame_index: int) -> None:
+        """请求跳转到指定帧；真正的 seek 由工作线程执行。"""
+        with self._settings_lock:
+            self._seek_request = int(frame_index)
+
     def stop(self) -> None:
         self._stop_event.set()
         self._running_event.set()
@@ -133,6 +140,8 @@ class SortingWorker(QtCore.QThread):
             self._restart_requested = False
             source_change = self._source_change
             self._source_change = None
+            seek_request = self._seek_request
+            self._seek_request = None
 
         if reset_requested and self._controller is not None:
             self._controller.reset()
@@ -149,10 +158,44 @@ class SortingWorker(QtCore.QThread):
                 self.source_changed.emit(new_source.display_name)
                 self.detection_changed.emit(None)
                 self.log_message.emit("图像源已切换：{}".format(new_source.display_name))
+                self._emit_progress()
         if restart_requested and self._source is not None:
             if self._source.restart():
                 self._at_video_end = False
                 self.log_message.emit("视频已从头开始")
+                self._emit_progress()
+        if seek_request is not None and self._source is not None:
+            self._seek(seek_request)
+
+    def _seek(self, frame_index: int) -> None:
+        """跳转到指定帧；暂停状态下立即刷新一帧，让界面跟上。"""
+        seeker = getattr(self._source, "seek_frame", None)
+        if seeker is None:
+            self.log_message.emit("当前输入源不支持跳转")
+            return
+        if not seeker(frame_index):
+            self.log_message.emit("跳转失败：第 {} 帧超出范围".format(frame_index))
+            return
+
+        self._at_video_end = False
+        self.log_message.emit("已跳转到第 {} 帧".format(frame_index))
+        if self._running_event.is_set():
+            return  # 正在播放，下一轮循环自然会读到新位置
+
+        ok, frame = self._source.read()
+        if ok and frame is not None:
+            detections = self._detector.detect(frame) if self._detector is not None else []
+            self._draw_detections(frame, detections)
+            self.frame_ready.emit(self._to_qimage(frame))
+            self.detection_changed.emit(detections[0] if detections else None)
+        self._emit_progress()
+
+    def _emit_progress(self) -> None:
+        if self._source is None:
+            return
+        total = int(getattr(self._source, "frame_count", 0) or 0)
+        current = int(getattr(self._source, "current_frame", 0) or 0)
+        self.progress_changed.emit(current, total)
 
     @staticmethod
     def _to_qimage(frame) -> QtGui.QImage:
@@ -238,6 +281,7 @@ class SortingWorker(QtCore.QThread):
                         self.source_finished.emit()
                         self.state_changed.emit("视频播放完成")
                         self.log_message.emit("视频播放完成，再次开始可从头播放")
+                        self._emit_progress()
                     else:
                         self.log_message.emit("摄像头读取失败")
                         self.msleep(200)
@@ -255,6 +299,7 @@ class SortingWorker(QtCore.QThread):
 
                 self._draw_detections(frame, detections)
                 self.frame_ready.emit(self._to_qimage(frame))
+                self._emit_progress()
 
                 completed = time.monotonic()
                 frame_times.append(completed)

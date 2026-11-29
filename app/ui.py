@@ -105,6 +105,24 @@ QScrollBar::handle:vertical {
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QSplitter::handle { background: transparent; width: 10px; }
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #e3e9f2;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: #2f6fed;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 2px solid #2f6fed;
+}
+QSlider::handle:horizontal:disabled { border-color: #c8d1de; }
+QSlider::groove:horizontal:disabled { background: #f0f3f8; }
 """
 
 
@@ -235,6 +253,20 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
         )
         layout.addWidget(self.camera_label, 1)
+
+        progress_row = QtWidgets.QHBoxLayout()
+        progress_row.setSpacing(10)
+        self.progress_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.progress_slider.setRange(0, 0)
+        self.progress_slider.setEnabled(False)
+        self.progress_slider.setToolTip("拖动滑块可跳转到指定帧（摄像头不支持跳转）")
+        self.progress_label = QtWidgets.QLabel("--")
+        self.progress_label.setObjectName("fieldLabel")
+        self.progress_label.setMinimumWidth(104)
+        self.progress_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        progress_row.addWidget(self.progress_slider, 1)
+        progress_row.addWidget(self.progress_label)
+        layout.addLayout(progress_row)
 
         info = QtWidgets.QHBoxLayout()
         info.setSpacing(12)
@@ -390,6 +422,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.worker.fps_changed.connect(
             lambda value: self.fps_label.setText("{:.0f}".format(value))
         )
+        self.worker.progress_changed.connect(self.update_progress)
+        self.progress_slider.sliderReleased.connect(self.seek_to_slider)
 
     # ------------------------------------------------------------ 交互与响应
 
@@ -455,6 +489,27 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtCore.Qt.SmoothTransformation,
             )
         )
+
+    @QtCore.pyqtSlot(int, int)
+    def update_progress(self, current: int, total: int) -> None:
+        """同步播放进度；用户正在拖动时不回写，避免和鼠标抢滑块。"""
+        if total <= 0:
+            self.progress_slider.setEnabled(False)
+            self.progress_slider.setRange(0, 0)
+            self.progress_label.setText("--")
+            return
+
+        if self.progress_slider.maximum() != total - 1:
+            self.progress_slider.setRange(0, total - 1)
+        self.progress_slider.setEnabled(True)
+        if not self.progress_slider.isSliderDown():
+            self.progress_slider.setValue(min(max(current, 0), total - 1))
+        self.progress_label.setText("{} / {} 帧".format(min(current, total), total))
+
+    @QtCore.pyqtSlot()
+    def seek_to_slider(self) -> None:
+        """松开滑块才发跳转请求，避免拖动过程中反复 seek。"""
+        self.worker.request_seek(self.progress_slider.value())
 
     @QtCore.pyqtSlot(object)
     def update_detection(self, detection: Detection) -> None:
